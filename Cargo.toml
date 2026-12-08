@@ -1,6 +1,6 @@
 [package]
 name = "wx-manager"
-version = "0.2.0"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Native Windows WeChat window manager"
