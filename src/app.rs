@@ -132,7 +132,6 @@ pub(crate) enum Message {
     Viewport(f64, f64),
     NoticeSize(f64, f64),
     PopupSize(f64),
-    NavigationFooterSize(f64),
     Resize(f64),
     Add,
     Remove,
@@ -219,8 +218,6 @@ pub(crate) struct Manager {
     pub notice_view: ElementRef<Grid>,
     pub notice_size: (f64, f64),
     pub popup_view: ElementRef<Grid>,
-    pub navigation_footer: ElementRef<Grid>,
-    pub navigation_footer_height: f64,
     pub popup_focus: ElementRef<windows_reactor::Button>,
     pub settings_count: ElementRef<windows_reactor::NumberBox>,
     pub settings_path: ElementRef<windows_reactor::TextBox>,
@@ -234,7 +231,6 @@ pub(crate) struct Manager {
     _viewport_observation: ElementObservation,
     _notice_observation: ElementObservation,
     _popup_observation: ElementObservation,
-    _navigation_footer_observation: ElementObservation,
     preview_theme: bool,
     scan_generation: u64,
     discovery_generation: u64,
@@ -605,7 +601,6 @@ impl Manager {
                 }
             }
             Message::NoticeSize(width, height) => self.notice_size = (width, height),
-            Message::NavigationFooterSize(height) => self.navigation_footer_height = height,
             Message::PopupSize(height) => {
                 self.popup_height = height;
                 let _ = self.popup_focus.request_focus();
@@ -1123,13 +1118,6 @@ impl Component for Manager {
             CompositionHostEvent::Ready { height, .. }
             | CompositionHostEvent::Metrics { height, .. } => popup_metrics.call(height),
         });
-        let navigation_footer = ElementRef::<Grid>::new();
-        let footer_metrics = context.callback(Message::NavigationFooterSize);
-        let footer_observation =
-            navigation_footer.observe_composition_host(move |event| match event {
-                CompositionHostEvent::Ready { height, .. }
-                | CompositionHostEvent::Metrics { height, .. } => footer_metrics.call(height),
-            });
         Self {
             icon: window::application_icon(&input.icon),
             config: input.config.clone(),
@@ -1168,9 +1156,6 @@ impl Component for Manager {
             notice_size: (0.0, 0.0),
             _notice_observation: notice_observation,
             popup_view,
-            navigation_footer,
-            navigation_footer_height: 0.0,
-            _navigation_footer_observation: footer_observation,
             popup_focus: ElementRef::new(),
             settings_count: ElementRef::new(),
             settings_path: ElementRef::new(),

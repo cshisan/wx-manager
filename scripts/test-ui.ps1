@@ -205,6 +205,9 @@ public static class WxManagerUiTest {
             WindowFromPoint(new Point { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 }) == button;
     }
     public static void ClickManagerAt(IntPtr root, int managerPid, int x, int y) {
+        ClickManagerAt(root, managerPid, x, y, 1);
+    }
+    public static void ClickManagerAt(IntPtr root, int managerPid, int x, int y, int clicks) {
         var point = new Point { X = x, Y = y };
         var bounds = Bounds(root);
         if (!OwnedWindow(root, managerPid) || !IsManagerForeground(root) ||
@@ -225,11 +228,19 @@ public static class WxManagerUiTest {
             System.Threading.Thread.Sleep(100);
             if (!IsManagerForeground(root) || !OwnedWindow(WindowFromPoint(point), managerPid))
                 throw new InvalidOperationException("Controlled manager lost the pointer before clicking.");
-            mouse_event(2, 0, 0, 0, UIntPtr.Zero);
-            pressed = true;
-            System.Threading.Thread.Sleep(80);
-            mouse_event(4, 0, 0, 0, UIntPtr.Zero);
-            pressed = false;
+            for (var click = 0; click < clicks; click++) {
+                if (!IsManagerForeground(root) || !OwnedWindow(WindowFromPoint(point), managerPid))
+                    throw new InvalidOperationException("Controlled manager lost the pointer during repeated clicks.");
+                mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+                pressed = true;
+                System.Threading.Thread.Sleep(80);
+                mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+                pressed = false;
+                if (clicks > 1) {
+                    System.Threading.Thread.Sleep(80);
+                    if (IsZoomed(root)) throw new InvalidOperationException("Repeated toolbar clicks maximized the controlled manager.");
+                }
+            }
             // Let XAML process the release before restoring the pointer outside the app.
             System.Threading.Thread.Sleep(150);
         } finally {
@@ -1364,8 +1375,54 @@ function Test-SingleSettings {
     Write-Output "PASS: single settings page and direct toolbar actions; artifacts: $runPath"
 }
 function Test-Menus {
+    Assert-ControlHeight @('window.pin','container.rename','container.remove') 32
+    $pinIdentity = (Control 'window.pin').GetRuntimeId() -join ','
+    Invoke-Control 'window.pin'
+    Invoke-Control 'settings.open'
+    if (((Control 'window.pin').GetRuntimeId() -join ',') -ne $pinIdentity) { throw 'Settings replaced the persistent pin control.' }
+    if ((Control 'window.pin').Current.Name -ne '取消置顶') { throw 'Settings lost the persistent pin action.' }
+    Invoke-Control 'window.pin'
+    Invoke-Control 'settings.back'
+    if (((Control 'window.pin').GetRuntimeId() -join ',') -ne $pinIdentity) { throw 'Returning from settings replaced the pin control.' }
+    (Control 'container.add').SetFocus()
+    [WxManagerUiTest]::PressKey($script:process.MainWindowHandle,$script:process.Id,0xBC,$true)
+    [WxManagerUiTest]::PressKey($script:process.MainWindowHandle,$script:process.Id,0x71,$false)
+    if ((Find-Control 'settings.form') -or (Find-Control 'container.name')) { throw 'Removed application shortcuts still trigger actions.' }
+    Invoke-Control 'picker.open'
+    Assert-ControlHeight @('window.pin') 32
+    Invoke-Control 'window.pin'
+    Invoke-Control 'picker.back'
+    Invoke-Control 'window.pin'
+    $checks.Add('Persistent 32 DIP pin action works on workbench, settings and picker; F2 and Ctrl+comma no longer trigger actions')
+    foreach ($i in 1..2) { Invoke-Control 'container.add' }
+    $remove = (Control 'container.remove').Current.BoundingRectangle
+    [WxManagerUiTest]::ClickManagerAt($script:process.MainWindowHandle,$script:process.Id,
+        [int](($remove.Left+$remove.Right)/2),[int](($remove.Top+$remove.Bottom)/2),8)
+    $null = Wait-Until { -not (Find-Control 'container.select.1') -and -not (Find-Control 'container.select.2') -and -not (Find-Control 'container.select.3') } 'Repeated pointer clicks did not remove all empty windows.'
+    foreach ($id in @('container.rename','container.remove')) {
+        if ((Control $id).Current.IsEnabled) { throw "Empty workspace action must be disabled: $id" }
+    }
+    Capture 'toolbar-empty-after-repeated-remove'
+    Invoke-Control 'window.pin'
+    if ((Control 'window.pin').Current.Name -ne '取消置顶') { throw 'Empty workspace lost the pin action.' }
+    Invoke-Control 'window.pin'
+    $checks.Add('Repeated stationary pointer clicks remove three empty windows without maximizing, including clicks after the last removal')
+    Invoke-Control 'container.add'
     $probe = Start-Probe
     Bind-Probe $probe
+    $toolbarIdentity = @{}
+    foreach ($id in @('container.rename','container.remove','window.pin')) {
+        $toolbarIdentity[$id] = (Control $id).GetRuntimeId() -join ','
+    }
+    Invoke-Control 'container.add'
+    foreach ($id in $toolbarIdentity.Keys) {
+        if (((Control $id).GetRuntimeId() -join ',') -ne $toolbarIdentity[$id]) { throw "Adding a window replaced toolbar control: $id" }
+    }
+    Invoke-Control 'container.remove'
+    foreach ($id in $toolbarIdentity.Keys) {
+        if (((Control $id).GetRuntimeId() -join ',') -ne $toolbarIdentity[$id]) { throw "Returning to the attached window replaced toolbar control: $id" }
+    }
+    $checks.Add('Toolbar actions retain their native control identity when adding/removing navigation rows and switching settings')
     $scale = [WxManagerUiTest]::GetDpiForWindow($script:process.MainWindowHandle)/96.0
     foreach ($mode in @(@('深色','dark'),@('浅色','light'))) {
         Invoke-Control 'settings.open'
@@ -1388,7 +1445,7 @@ function Test-Menus {
             Assert-ButtonCorners $snapshot 'window.pin' 8
         }
         $checks.Add("$($mode[1]): native 8 DIP toolbar corners survive repeated pin/unpin style changes")
-        Assert-ControlHeight @('container.rename','container.remove')
+        Assert-ControlHeight @('container.rename','container.remove') 32
         Invoke-Control 'container.rename'
         $null = Control 'container.name'
         if ([WxManagerUiTest]::IsWindowVisible($probe.Hwnd)) { throw 'Native content overlaps rename dialog.' }
@@ -1432,7 +1489,7 @@ function Test-Menus {
             Invoke-Control 'launch.options'
             $panel = (Control 'popup.panel').Current.BoundingRectangle
             $trigger = (Control 'launch.options').Current.BoundingRectangle
-            if ([Math]::Abs($trigger.Top-$panel.Bottom-8*$scale) -gt $scale) { throw 'Popup lost its centered footer anchor.' }
+            if ([Math]::Abs($trigger.Top-$panel.Bottom-8*$scale) -gt $scale) { throw 'Popup lost its bottom footer anchor.' }
             Invoke-Control 'launch.options'
             if ($count -eq 50) {
                 $scroll = (Control 'containers').GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
@@ -1445,7 +1502,7 @@ function Test-Menus {
         }
         Stop-App
     }
-    $checks.Add('Footer fills the remaining space and centers actions with zero or 50 windows; long lists scroll and popup follows its trigger in both sidebar modes')
+    $checks.Add('Footer actions stay 16 DIP from the bottom with zero or 50 windows; long lists scroll and popup follows its trigger in both sidebar modes')
     [ordered]@{passed=$true;scope='menus-only';dpi=96*$scale;checks=@($checks)} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runPath 'report.json') -Encoding UTF8
     Write-Output "PASS: targeted menus and toolbar; artifacts: $runPath"
@@ -1771,6 +1828,13 @@ function Bind-Probe($Probe) {
 }
 
 function Assert-UnifiedToolbar {
+    $pin = (Control 'window.pin').Current.BoundingRectangle
+    $caption = (Control 'Minimize').Current.BoundingRectangle
+    if ($pin.Right -gt $caption.Left) { throw 'Pin action overlaps the native caption buttons.' }
+    foreach ($id in @('container.rename','container.remove','window.detach')) {
+        $other = Find-Control $id
+        if ($other -and $other.Current.BoundingRectangle.Right -gt $pin.Left) { throw 'Pin must be the rightmost application action.' }
+    }
     if (Find-Control 'settings.back') {
         if (Find-Control 'navigation') { throw 'Settings still has a sidebar.' }
         $back = (Control 'settings.back').Current.BoundingRectangle
@@ -1965,11 +2029,10 @@ function Assert-NavigationActions {
         $top = $launch.Top
     }
     $footer = (Control 'navigation.footer').Current.BoundingRectangle
-    $listBottom = if ($list.IsEmpty) { $rail.Top + (64 + $(if ($rail.Width -lt 100*$scale) { 52 } else { 56 }))*$scale } else { $list.Bottom }
-    if ([Math]::Abs($footer.Top-$listBottom-8*$scale) -gt $scale -or
-        [Math]::Abs($footer.Bottom-$rail.Bottom) -gt $scale) { throw "Footer must occupy all remaining space below the window list: footer=$footer list=$list rail=$rail" }
-    if ($top-$footer.Top -lt 15*$scale -or $footer.Bottom-$settings.Bottom -lt 15*$scale -or
-        [Math]::Abs(($top+$settings.Bottom-$footer.Top-$footer.Bottom)/2) -gt $scale) { throw 'Footer actions are not vertically centered in the remaining navigation space.' }
+    if ((-not $list.IsEmpty -and $list.Bottom -gt $footer.Top) -or
+        [Math]::Abs($footer.Bottom-$rail.Bottom) -gt $scale) { throw "Footer must stay below the independent window list: footer=$footer list=$list rail=$rail" }
+    if ([Math]::Abs($top-$footer.Top-16*$scale) -gt $scale -or
+        [Math]::Abs($rail.Bottom-$settings.Bottom-16*$scale) -gt $scale) { throw 'Footer actions must stay 16 DIP from the bottom in both sidebar modes.' }
 }
 function Layout-Bounds([string]$Id) {
     $control = Control $Id
@@ -2377,7 +2440,8 @@ try {
     Assert-NavigationActions
     $checks.Add('sidebar text shares its start line and settings retains 12 DIP side and bottom margins')
     Assert-UnifiedToolbar
-    Assert-ControlHeight @('container.add','launch.options','nav.toggle','container.rename')
+    Assert-ControlHeight @('container.add','launch.options','nav.toggle')
+    Assert-ControlHeight @('window.pin','container.rename','container.remove') 32
     Assert-ControlHeight @('launch.default')
     if (Find-Control 'window.connect') { throw 'Duplicate titlebar connection action must be removed.' }
     Assert-ControlHeight @('picker.open','picker.crosshair')
@@ -2402,13 +2466,11 @@ try {
     $checks.Add('unified titlebar blank space moves the controlled manager through actual pointer dragging')
     (Control 'container.add').SetFocus()
     [WxManagerUiTest]::PressKey($script:process.MainWindowHandle, $script:process.Id, 0xBC, $true)
-    $null = Control 'settings.form'
-    Invoke-Control 'settings.back'
+    if (Find-Control 'settings.form') { throw 'Removed Ctrl+comma shortcut still opens settings.' }
     (Control 'container.add').SetFocus()
     [WxManagerUiTest]::PressKey($script:process.MainWindowHandle, $script:process.Id, 0x71, $false)
-    $null = Control 'container.name'
-    Close-Dialog
-    $checks.Add('Ctrl+comma opens settings and F2 opens rename through actual keyboard routing')
+    if (Find-Control 'container.name') { throw 'Removed F2 shortcut still opens rename.' }
+    $checks.Add('Ctrl+comma and F2 no longer trigger application actions')
     Invoke-Control 'container.add'
     $name = '自动化回归_工作微信'
     Invoke-Control 'container.rename'
@@ -2730,7 +2792,7 @@ try {
     [WxManagerUiTest]::VerifyEmbeddedGestures($script:process.MainWindowHandle, $script:process.Id, $first.Hwnd, $first.Process.Id)
     $checks.Add('cropped title controls cannot receive pointer input and exposed content ignores title dragging')
 
-    Assert-ControlHeight @('container.rename','container.remove')
+    Assert-ControlHeight @('container.rename','container.remove') 32
     Assert-ControlHeight @('window.detach') 32
     Invoke-Control 'container.rename'
     $null = Control 'container.name'

@@ -12,7 +12,6 @@ use windows_reactor::*;
 pub(crate) const TITLE_HEIGHT: f64 = 48.0;
 // Align XAML content with the native Tall caption glyphs.
 const CAPTION_OPTICAL_OFFSET: f64 = 1.0;
-const TITLEBAR_DRAG_TAIL: f64 = 48.0;
 pub(crate) const SIDEBAR_WIDTH: f64 = 240.0;
 pub(crate) const COMPACT_SIDEBAR_WIDTH: f64 = 64.0;
 pub(crate) const NOTICE_TOP: f64 = 64.0;

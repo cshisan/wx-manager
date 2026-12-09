@@ -40,8 +40,6 @@ pub(crate) fn view(app: &Manager, context: &mut ViewContext<Manager>) -> View {
     );
     context.on_window_size(context.callback(|size: WindowSize| Message::Resize(size.width)));
     let escape = context.callback(|()| Message::Escape);
-    let rename = context.callback(|()| Message::OpenRename);
-    let settings = context.callback(|()| Message::Settings);
     let content = match app.page {
         Page::Settings => super::settings::view(app, context),
         Page::Picker => super::picker::view(app, context),
@@ -111,14 +109,6 @@ pub(crate) fn view(app: &Manager, context: &mut ViewContext<Manager>) -> View {
             if event.key == VirtualKey::ESCAPE {
                 escape.call(());
                 return false;
-            }
-            if event.key == VirtualKey(0xBC) && event.modifiers.contains(InputModifiers::CONTROL) {
-                settings.call(());
-                return true;
-            }
-            if event.key == VirtualKey(0x71) {
-                rename.call(());
-                return true;
             }
             false
         }))
@@ -543,14 +533,6 @@ fn sidebar(app: &Manager, context: &ViewContext<Manager>) -> View {
     });
     let list = ListBox::new()
         .vertical_alignment(VerticalAlignment::Top)
-        .max_height(
-            (app.viewport_size.1 + TITLE_HEIGHT
-                - SIDEBAR_HEADER_HEIGHT
-                - heading_height
-                - footer_min_height
-                - SPACE_8)
-                .max(0.0),
-        )
         .transitions([])
         .automation_id("containers")
         .margin(Thickness::new(list_inset, 0.0, list_inset, SPACE_8))
@@ -654,14 +636,14 @@ fn sidebar(app: &Manager, context: &ViewContext<Manager>) -> View {
             ))
             .into()
     };
-    let settings = icon_button(app, Symbol::Setting, "settings.open", "设置 (Ctrl+,)")
+    let settings = icon_button(app, Symbol::Setting, "settings.open", "设置")
         .style(ButtonStyle::Default)
         .resource_overrides(footer_resources)
         .corner_radius(RADIUS_CARD)
         .background(palette(app).muted_surface)
         .on_click(context.callback(|()| Message::Settings));
     Grid::new()
-        .rows([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+        .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto])
         .children((
             Border::new()
                 .height(heading_height)
@@ -670,7 +652,6 @@ fn sidebar(app: &Manager, context: &ViewContext<Manager>) -> View {
             list.grid_row(1),
             Grid::new()
                 .grid_row(2)
-                .element_ref(&app.navigation_footer)
                 .min_height(footer_min_height)
                 .opacity(app.sidebar_content_opacity())
                 .children((Border::new()
@@ -720,37 +701,15 @@ fn page_title(app: &Manager) -> String {
 }
 
 fn header(app: &Manager, context: &ViewContext<Manager>) -> View {
-    let mut children: Vec<View> = vec![];
+    // Match actions by identity when page changes insert or remove their neighbors.
+    let mut children: Vec<KeyedView> = vec![];
     if app.page == Page::Content && app.current().is_some() {
         let attached = app
             .current()
             .is_some_and(|item| item.connection == Connection::Attached);
-        if attached || app.pinned {
-            children.push(
-                (if app.pinned {
-                    accent_button(app, "")
-                } else {
-                    button(app, "")
-                })
-                .content(toolbar_label(
-                    Symbol::Pin,
-                    if app.pinned { "已置顶" } else { "置顶" },
-                ))
-                .min_height(TOOL_BUTTON_SIZE)
-                .height(TOOL_BUTTON_SIZE)
-                .padding(Thickness::xy(SPACE_12, SPACE_4))
-                .automation_id("window.pin")
-                .automation_name(if app.pinned {
-                    "取消置顶"
-                } else {
-                    "置顶管理器"
-                })
-                .on_click(context.callback(|()| Message::TogglePin))
-                .into(),
-            );
-        }
         if attached {
-            children.push(
+            children.push(keyed(
+                "detach",
                 button(app, "")
                     .content(toolbar_label(Symbol::BackToWindow, "恢复到桌面"))
                     .min_height(TOOL_BUTTON_SIZE)
@@ -758,23 +717,61 @@ fn header(app: &Manager, context: &ViewContext<Manager>) -> View {
                     .padding(Thickness::xy(SPACE_12, SPACE_4))
                     .automation_id("window.detach")
                     .automation_name("恢复到桌面")
-                    .on_click(context.callback(|()| Message::Detach))
-                    .into(),
-            );
+                    .on_click(context.callback(|()| Message::Detach)),
+            ));
         }
-        children.push(
-            icon_button(app, Symbol::Edit, "container.rename", "重命名窗口位")
+    }
+    // Keep the action area interactive after the last removal, including rapid repeat clicks.
+    if app.page == Page::Content {
+        children.push(keyed(
+            "rename",
+            button(app, "")
+                .content(toolbar_label(Symbol::Edit, "重命名"))
+                .min_height(TOOL_BUTTON_SIZE)
+                .height(TOOL_BUTTON_SIZE)
+                .padding(Thickness::xy(SPACE_12, SPACE_4))
+                .automation_id("container.rename")
+                .automation_name("重命名窗口位")
+                .is_enabled(app.current().is_some())
                 .on_click(context.callback(|()| Message::OpenRename))
-                .into(),
-        );
-    }
-    if app.page == Page::Content && app.current().is_some() {
-        children.push(
-            icon_button(app, Symbol::Delete, "container.remove", "移除窗口位")
+                .tooltip("重命名窗口位"),
+        ));
+        children.push(keyed(
+            "remove",
+            button(app, "")
+                .content(toolbar_label(Symbol::Delete, "移除"))
+                .min_height(TOOL_BUTTON_SIZE)
+                .height(TOOL_BUTTON_SIZE)
+                .padding(Thickness::xy(SPACE_12, SPACE_4))
+                .automation_id("container.remove")
+                .automation_name("移除窗口位")
+                .is_enabled(app.current().is_some())
                 .on_click(context.callback(|()| Message::Remove))
-                .into(),
-        );
+                .tooltip("移除窗口位"),
+        ));
     }
+    children.push(keyed(
+        "pin",
+        (if app.pinned {
+            accent_button(app, "")
+        } else {
+            button(app, "")
+        })
+        .content(toolbar_label(
+            Symbol::Pin,
+            if app.pinned { "已置顶" } else { "置顶" },
+        ))
+        .min_height(TOOL_BUTTON_SIZE)
+        .height(TOOL_BUTTON_SIZE)
+        .padding(Thickness::xy(SPACE_12, SPACE_4))
+        .automation_id("window.pin")
+        .automation_name(if app.pinned {
+            "取消置顶"
+        } else {
+            "置顶管理器"
+        })
+        .on_click(context.callback(|()| Message::TogglePin)),
+    ));
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(SPACE_8)
@@ -782,11 +779,11 @@ fn header(app: &Manager, context: &ViewContext<Manager>) -> View {
         .margin(Thickness::new(
             0.0,
             -CAPTION_OPTICAL_OFFSET,
-            // Keep an 8 DIP gap before the system-reserved caption area.
-            SPACE_8 - TITLEBAR_DRAG_TAIL,
+            // Negative margins put actions outside TitleBar's native passthrough rectangle.
+            SPACE_8,
             CAPTION_OPTICAL_OFFSET,
         ))
-        .children(children)
+        .keyed_children(children)
         .into()
 }
 
@@ -1233,7 +1230,7 @@ fn sidebar_actions_height(app: &Manager) -> f64 {
 }
 
 fn launch_popup_bottom(app: &Manager) -> f64 {
-    (app.navigation_footer_height + sidebar_actions_height(app)) / 2.0 + SPACE_8
+    SIDEBAR_FOOTER_PADDING + sidebar_actions_height(app) + SPACE_8
 }
 
 pub(crate) fn popup_position(_popup: Popup, app: &Manager) -> (f64, f64, f64) {
